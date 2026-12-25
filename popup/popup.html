@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>IG Ghost</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <div class="popup">
+    <header class="header">
+      <div class="brand">
+        <div class="logo-badge">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+            <path d="M12 2a8 8 0 0 0-8 8v10.5l2.6-2 2.7 2 2.7-2 2.7 2 2.7-2 2.6 2V10a8 8 0 0 0-8-8zm-2.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/>
+          </svg>
+        </div>
+        <div>
+          <h1>IG Ghost</h1>
+          <span class="subtitle">Hayalet Takipçi Analiz Stüdyosu</span>
+        </div>
+      </div>
+      <span class="status-badge" id="statusBadge">Kontrol ediliyor</span>
+    </header>
+
+    <main class="main">
+      <div class="stats-grid" id="statsGrid" hidden>
+        <div class="stat-card">
+          <span class="stat-label">Hayalet</span>
+          <strong class="stat-value accent" id="statGhosts">0</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Hayalet Oranı</span>
+          <strong class="stat-value" id="statRatio">0%</strong>
+        </div>
+        <div class="stat-card">
+          <span class="stat-label">Takipçi</span>
+          <strong class="stat-value" id="statFollowers">0</strong>
+        </div>
+      </div>
+
+      <p class="hint" id="hintText">
+        Son gönderilerine etkileşim vermeyen hayalet takipçileri tespit etmek için Instagram sekmesinde analiz panelini aç.
+      </p>
+
+      <div class="actions">
+        <button type="button" class="btn btn-primary" id="primaryBtn">Analiz Panelini Aç</button>
+        <button type="button" class="btn btn-secondary" id="secondaryBtn" hidden>Gönderileri Yükle</button>
+      </div>
+    </main>
+
+    <footer class="footer">
+      <span id="lastScanMeta">Henüz analiz yapılmadı</span>
+      <span>bivol · v1.0.0</span>
+    </footer>
+  </div>
+  <script src="popup.js"></script>
+</body>
+</html>

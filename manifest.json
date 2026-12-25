@@ -1,0 +1,49 @@
+{
+  "manifest_version": 3,
+  "name": "IG Ghost — Hayalet Takipçi Analiz",
+  "version": "1.0.0",
+  "description": "Instagram'daki son gönderilerinize beğeni veya yorum bırakmayan hayalet takipçileri güvenli hız limitleriyle analiz edin, sınıflandırın ve yönetin.",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://www.instagram.com/*"
+  ],
+  "action": {
+    "default_title": "IG Ghost — Hayalet Takipçi Analiz",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.instagram.com/*"],
+      "js": ["content/bridge.js"],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": ["https://www.instagram.com/*"],
+      "js": [
+        "content/i18n.js",
+        "content/styles.js",
+        "content/engine.js",
+        "content/ui.js"
+      ],
+      "world": "ISOLATED",
+      "run_at": "document_idle"
+    }
+  ]
+}
