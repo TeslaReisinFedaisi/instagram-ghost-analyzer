@@ -92,6 +92,17 @@
   }
 
   function safetyBadgeInfo() {
+    if (
+      (state.mode === "results" && !state.analyzedIsOwn) ||
+      (state.mode !== "results" && !E.isOwnTarget() && state.targetProfile)
+    ) {
+      const targetName =
+        state.mode === "results" ? state.analyzedTargetUsername : state.targetProfile?.username || "";
+      return {
+        cls: "is-readonly",
+        label: targetName ? `@${targetName} · ${t("safetyReadOnly")}` : t("safetyReadOnly")
+      };
+    }
     if (state.hybridMode || state.hybridFollowers?.length) return { cls: "is-hybrid", label: t("safetyHybrid") };
     if (state.removeBlocked || state.checkpoint?.retryAfter > Date.now()) {
       return { cls: "is-blocked", label: t("safetyBlocked") };
@@ -252,6 +263,81 @@
     `;
   }
 
+  function renderTargetBarHTML() {
+    const isExt = state.targetMode === "external";
+    const pageU = state.pageProfileUsername || "";
+    const viewerU = state.viewerUsername || "";
+    const currentTargetU = state.targetProfile?.username || "";
+    const showPageBanner =
+      Boolean(pageU) &&
+      pageU.toLowerCase() !== viewerU.toLowerCase() &&
+      pageU.toLowerCase() !== currentTargetU.toLowerCase();
+
+    let targetCardHTML = "";
+    if (isExt && state.targetProfile) {
+      const p = state.targetProfile;
+      const locked = p.is_private === true && p.followed_by_viewer !== true;
+      const badgeCls = locked ? "is-red" : p.is_private ? "" : "is-green";
+      const badgeLabel = locked
+        ? t("targetBadgePrivateLocked")
+        : p.is_private
+        ? t("targetBadgePrivateAccessible")
+        : t("targetBadgePublic");
+      const initial = (p.username || "?")[0].toUpperCase();
+      targetCardHTML = `
+        <div class="igg-target-card">
+          <div class="igg-target-card-left">
+            <div class="igg-avatar-wrap" style="width:34px;height:34px;font-size:13px;background:${avatarBg(p.username)}">
+              <span>${esc(initial)}</span>
+              ${
+                p.profile_pic_url
+                  ? `<img class="igg-avatar-img" src="${esc(p.profile_pic_url)}" alt="" onerror="this.remove()">`
+                  : ""
+              }
+            </div>
+            <div class="igg-target-card-meta">
+              <strong>@${esc(p.username)}</strong>
+              <span>${p.follower_count != null ? esc(t("targetFollowersCount", { count: E.formatCount(p.follower_count) })) : esc(p.full_name || "")}</span>
+            </div>
+          </div>
+          <span class="igg-tag ${badgeCls}">${esc(badgeLabel)}</span>
+        </div>
+      `;
+    }
+
+    return `
+      <div class="igg-target-bar">
+        <div class="igg-mode-switch" role="tablist">
+          <button type="button" class="igg-mode-btn ${!isExt ? "is-active" : ""}" data-target-mode="own">${esc(t("modeOwn"))}</button>
+          <button type="button" class="igg-mode-btn ${isExt ? "is-active" : ""}" data-target-mode="external">${esc(t("modeExternal"))}</button>
+        </div>
+
+        ${
+          showPageBanner
+            ? `<div class="igg-detected-banner">
+                 <strong>${esc(t("targetDetectedBanner", { username: pageU }))}</strong>
+                 <button type="button" class="igg-btn igg-btn-primary igg-btn-xs" data-action="use-page-profile" ${state.targetLoading ? "disabled" : ""}>
+                   ${esc(t("targetUseCurrentBtn"))}
+                 </button>
+               </div>`
+            : ""
+        }
+
+        ${
+          isExt
+            ? `<div class="igg-target-input-row">
+                 <input type="text" class="igg-target-input" data-target-input placeholder="${esc(t("targetInputPlaceholder"))}" value="${esc(state.targetInput)}" autocomplete="off" spellcheck="false">
+                 <button type="button" class="igg-btn igg-btn-primary igg-btn-sm" data-action="load-target" ${state.targetLoading || state.postsLoading ? "disabled" : ""}>
+                   ${esc(state.targetLoading ? t("targetLoading") : t("targetLoadBtn"))}
+                 </button>
+               </div>
+               ${targetCardHTML}`
+            : ""
+        }
+      </div>
+    `;
+  }
+
   // --- Setup & Post Picker View ---
   function renderSetupHTML() {
     const cp = state.checkpoint;
@@ -259,9 +345,11 @@
     const disabledAttr = coolingDown ? " disabled" : "";
     const autoLine =
       coolingDown && cp.autoResume ? `<p>${esc(t("autoResume", { time: E.clockTime(cp.retryAfter) }))}</p>` : "";
+    const isOwn = E.isOwnTarget();
 
     if (state.error && !state.posts.length) {
       return `
+        ${renderTargetBarHTML()}
         <div class="igg-hero igg-scroll">
           <div class="igg-hero-icon is-error">${SVG.alert}</div>
           <h2>${esc(t("scanFailed"))}</h2>
@@ -275,8 +363,15 @@
                      ${esc(coolingDown ? t("resumeScanAt", { time: E.clockTime(cp.retryAfter) }) : t("resumeScan"))}
                    </button>
                    <button type="button" class="igg-btn" data-action="restart-scan"${disabledAttr}>${esc(t("startOver"))}</button>`
-                : `<button type="button" class="igg-btn igg-btn-primary igg-btn-lg" data-action="load-posts">${esc(t("retry"))}</button>
+                : isOwn
+                ? `<button type="button" class="igg-btn igg-btn-primary igg-btn-lg" data-action="load-posts">${esc(t("retry"))}</button>
                    <button type="button" class="igg-btn" data-action="paste-posts">${esc(t("pastePostsBtn"))}</button>`
+                : `<button type="button" class="igg-btn igg-btn-primary igg-btn-lg" data-action="load-target">${esc(t("retry"))}</button>
+                   ${
+                     state.targetProfile?.username
+                       ? `<a class="igg-btn" href="/${encodeURIComponent(state.targetProfile.username)}/">${esc(t("targetOpenProfileBtn", { username: state.targetProfile.username }))}</a>`
+                       : ""
+                   }`
             }
           </div>
         </div>
@@ -288,6 +383,7 @@
       const lastGhosts = last ? last.users.filter((u) => u.tier === "ghost").length : 0;
 
       return `
+        ${renderTargetBarHTML()}
         <div class="igg-hero igg-scroll">
           <div class="igg-hero-icon">${SVG.ghostLg}</div>
           <h2>${esc(t("setupTitle"))}</h2>
@@ -308,12 +404,16 @@
               : ""
           }
           <div class="igg-hero-actions">
-            <button type="button" class="igg-btn igg-btn-primary igg-btn-lg" data-action="load-posts" ${state.postsLoading ? "disabled" : ""}>
-              ${esc(state.postsLoading ? t("loadingPosts") : t("loadPostsBtn"))}
-            </button>
-            <button type="button" class="igg-btn" data-action="paste-posts">
-              ${esc(t("pastePostsBtn"))}
-            </button>
+            ${
+              isOwn
+                ? `<button type="button" class="igg-btn igg-btn-primary igg-btn-lg" data-action="load-posts" ${state.postsLoading ? "disabled" : ""}>
+                     ${esc(state.postsLoading ? t("loadingPosts") : t("loadPostsBtn"))}
+                   </button>
+                   <button type="button" class="igg-btn" data-action="paste-posts">
+                     ${esc(t("pastePostsBtn"))}
+                   </button>`
+                : ""
+            }
             ${
               last
                 ? `<button type="button" class="igg-btn" data-action="show-last">
@@ -330,6 +430,7 @@
 
     return `
       <div class="igg-picker-wrap">
+        ${renderTargetBarHTML()}
         ${
           state.error
             ? `<div class="igg-notice is-danger">
@@ -375,21 +476,25 @@
               <div class="igg-switch ${state.includeComments ? "is-on" : ""}"></div>
             </div>
 
-            <div class="igg-hybrid-row">
-              <div class="igg-hybrid-info">
-                <strong>${esc(t("hybridLabel"))}</strong>
-                <span>${esc(state.hybridFollowers?.length ? t("hybridLoaded", { count: E.formatCount(state.hybridFollowers.length) }) : t("hybridHint"))}</span>
-              </div>
-              <div style="display:flex;gap:6px;">
-                <input type="file" accept=".json,application/json" multiple hidden data-hybrid-input>
-                <button type="button" class="igg-btn igg-btn-xs" data-action="pick-hybrid">${esc(t("hybridUploadBtn"))}</button>
-                ${
-                  state.hybridFollowers?.length
-                    ? `<button type="button" class="igg-btn igg-btn-ghost igg-btn-xs" data-action="clear-hybrid">${esc(t("hybridClearBtn"))}</button>`
-                    : ""
-                }
-              </div>
-            </div>
+            ${
+              isOwn
+                ? `<div class="igg-hybrid-row">
+                     <div class="igg-hybrid-info">
+                       <strong>${esc(t("hybridLabel"))}</strong>
+                       <span>${esc(state.hybridFollowers?.length ? t("hybridLoaded", { count: E.formatCount(state.hybridFollowers.length) }) : t("hybridHint"))}</span>
+                     </div>
+                     <div style="display:flex;gap:6px;">
+                       <input type="file" accept=".json,application/json" multiple hidden data-hybrid-input>
+                       <button type="button" class="igg-btn igg-btn-xs" data-action="pick-hybrid">${esc(t("hybridUploadBtn"))}</button>
+                       ${
+                         state.hybridFollowers?.length
+                           ? `<button type="button" class="igg-btn igg-btn-ghost igg-btn-xs" data-action="clear-hybrid">${esc(t("hybridClearBtn"))}</button>`
+                           : ""
+                       }
+                     </div>
+                   </div>`
+                : ""
+            }
 
             ${renderCalibrationStatusHTML()}
           </div>
@@ -514,13 +619,28 @@
   function renderResultsHTML() {
     const stats = E.getStats();
     const display = E.getDisplayUsers();
-    const canSelect = state.activeTab === "ghost" || state.activeTab === "low";
+    const isOwn = state.analyzedIsOwn !== false;
+    const canSelect = isOwn && (state.activeTab === "ghost" || state.activeTab === "low");
     const allSelected = canSelect && display.length > 0 && display.every((u) => state.selected.has(u.id));
     const cp = state.checkpoint;
     const coolingDown = cp?.retryAfter > Date.now();
     const disabledAttr = coolingDown ? " disabled" : "";
 
     const notices = [];
+    if (!isOwn && state.analyzedTargetUsername) {
+      notices.push(`
+        <div class="igg-notice is-info">
+          <p>${esc(t("targetReadOnlyNotice", { username: state.analyzedTargetUsername }))}</p>
+        </div>
+      `);
+    }
+    if (state.followersSampled) {
+      notices.push(`
+        <div class="igg-notice">
+          <p>${esc(t("targetSampledNotice", { username: state.analyzedTargetUsername || "?", count: E.formatCount(stats.totalFollowers) }))}</p>
+        </div>
+      `);
+    }
     if (state.partial && cp) {
       notices.push(`
         <div class="igg-notice">
@@ -672,12 +792,16 @@
 
       <div class="igg-actionbar">
         <div class="igg-actionbar-left">
-          <button type="button" class="igg-btn igg-btn-sm" data-action="change-posts">${esc(t("changePosts"))}</button>
-          ${(() => {
-            const q = E.getDailyRemovalStats();
-            const qCls = q.used >= q.limit ? "is-over" : q.used >= q.limit * 0.75 ? "is-warn" : "";
-            return `<span class="igg-quota-pill ${qCls}" data-daily-quota>${esc(t("dailyQuotaBadge", { used: q.used, limit: q.limit }))}</span>`;
-          })()}
+          <button type="button" class="igg-btn igg-btn-sm" data-action="change-posts">${esc(isOwn ? t("changePosts") : t("switchTargetBtn"))}</button>
+          ${
+            isOwn
+              ? (() => {
+                  const q = E.getDailyRemovalStats();
+                  const qCls = q.used >= q.limit ? "is-over" : q.used >= q.limit * 0.75 ? "is-warn" : "";
+                  return `<span class="igg-quota-pill ${qCls}" data-daily-quota>${esc(t("dailyQuotaBadge", { used: q.used, limit: q.limit }))}</span>`;
+                })()
+              : ""
+          }
         </div>
         <div class="igg-actionbar-right">
           <span class="igg-muted" data-selected-label>
@@ -896,6 +1020,30 @@
 
     scheduleCooldownWake();
 
+    // Target Account Switcher (v2.0)
+    body.querySelectorAll("[data-target-mode]").forEach((btn) => {
+      btn.addEventListener("click", () => E.switchTargetMode(btn.getAttribute("data-target-mode")));
+    });
+    const targetInput = body.querySelector("[data-target-input]");
+    if (targetInput) {
+      targetInput.addEventListener("input", (e) => {
+        state.targetInput = e.target.value;
+      });
+      targetInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          E.selectExternalTarget(targetInput.value);
+        }
+      });
+    }
+    body.querySelector("[data-action='load-target']")?.addEventListener("click", () => {
+      const val = targetInput ? targetInput.value : state.targetInput;
+      E.selectExternalTarget(val);
+    });
+    body.querySelector("[data-action='use-page-profile']")?.addEventListener("click", () => {
+      if (state.pageProfileUsername) E.selectExternalTarget(state.pageProfileUsername);
+    });
+
     // Setup / Post Picker
     body.querySelector("[data-action='cancel-calibrate']")?.addEventListener("click", () => {
       state.mode = "setup";
@@ -1084,7 +1232,7 @@
     const listEl = body.querySelector("[data-list]");
     if (!listEl) return;
     const display = E.getDisplayUsers();
-    const canSelect = state.activeTab === "ghost" || state.activeTab === "low";
+    const canSelect = state.analyzedIsOwn !== false && (state.activeTab === "ghost" || state.activeTab === "low");
     listEl.innerHTML = display.length
       ? display.map((u) => renderUserRow(u, canSelect)).join("")
       : `<div class="igg-list-empty">${esc(t("noMatches"))}</div>`;
@@ -1144,7 +1292,7 @@
   }
 
   function updateSelectionUI(body) {
-    const canSelect = state.activeTab === "ghost" || state.activeTab === "low";
+    const canSelect = state.analyzedIsOwn !== false && (state.activeTab === "ghost" || state.activeTab === "low");
     const label = body.querySelector("[data-selected-label]");
     if (label && canSelect) {
       label.textContent = state.selected.size ? t("selectedCount", { count: state.selected.size }) : "";

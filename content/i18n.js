@@ -3,7 +3,7 @@
 
   const IGG = (window.__IGGhost = window.__IGGhost || {});
 
-  IGG.VERSION = "1.0.0";
+  IGG.VERSION = "2.0.0";
 
   IGG.I18N = {
     tr: {
@@ -24,6 +24,32 @@
       safetyBlocked: "Kısıtlama",
       safetyError: "Hata",
       safetyHybrid: "Hibrit Mod",
+      safetyReadOnly: "Salt Okunur",
+
+      // Target Account Switcher (v2.0)
+      modeOwn: "Kendi Hesabım",
+      modeExternal: "Başka Hesap",
+      targetInputPlaceholder: "Açık hesap @kullaniciadi veya profil linki...",
+      targetLoadBtn: "Profili Yükle",
+      targetLoading: "Profil doğrulanıyor...",
+      targetDetectedBanner: "Şu an açık sayfa: @{username}",
+      targetUseCurrentBtn: "Bu Profili Analiz Et",
+      targetBadgePublic: "Açık Profil",
+      targetBadgePrivateAccessible: "Gizli (Takip Ediyorsun)",
+      targetBadgePrivateLocked: "Gizli Hesap",
+      targetFollowersCount: "{count} takipçi",
+      targetPrivateBlocked:
+        "@{username} gizli bir hesap ve bu hesabı takip etmiyorsun. Yalnızca açık erişimli (veya takip ettiğin) hesaplar analiz edilebilir.",
+      targetNotFound: "@{username} hesabı bulunamadı veya erişilemedi.",
+      targetOpenProfileHint:
+        "@{username} gönderileri henüz önbelleğe alınmadı. Önce bu profil sayfasını açıp (veya kendi profilini bir kez yenileyip) ardından 'Tekrar Dene' butonuna bas; sonraki tüm hesaplarda doğrudan yüklenecek.",
+      targetOpenProfileBtn: "@{username} Profilini Aç",
+      targetInvalidInput: "Geçerli bir Instagram kullanıcı adı veya profil linki gir.",
+      targetReadOnlyNotice:
+        "@{username} için salt-okunur analiz modu. Listeleri inceleyip CSV / TXT / JSON olarak dışa aktarabilirsin.",
+      targetSampledNotice:
+        "Örneklem Analizi: Instagram @{username} hesabının takipçi listesini ilk {count} kişiyle sınırlandırdı. Sonuçlar yalnızca bu örneklem grubunu yansıtır.",
+      switchTargetBtn: "Hesap Değiştir",
 
       // Setup & Post Picker
       setupTitle: "Analiz Edilecek Gönderileri Seç",
@@ -267,6 +293,31 @@
       safetyBlocked: "Rate Limited",
       safetyError: "Error",
       safetyHybrid: "Hybrid Mode",
+      safetyReadOnly: "Read-Only",
+
+      modeOwn: "My Account",
+      modeExternal: "Public Account",
+      targetInputPlaceholder: "Public @username or profile URL...",
+      targetLoadBtn: "Load Profile",
+      targetLoading: "Verifying profile...",
+      targetDetectedBanner: "Open profile: @{username}",
+      targetUseCurrentBtn: "Analyze This Profile",
+      targetBadgePublic: "Public",
+      targetBadgePrivateAccessible: "Private (Following)",
+      targetBadgePrivateLocked: "Private Account",
+      targetFollowersCount: "{count} followers",
+      targetPrivateBlocked:
+        "@{username} is a private account that you do not follow. Only public accounts (or accounts you follow) can be analyzed.",
+      targetNotFound: "Could not find or access @{username}.",
+      targetOpenProfileHint:
+        "Posts query is not cached yet. Open @{username}'s profile page once (or refresh any profile page) and click Try Again — future accounts will load directly.",
+      targetOpenProfileBtn: "Open @{username} Profile",
+      targetInvalidInput: "Enter a valid Instagram username or profile link.",
+      targetReadOnlyNotice:
+        "Read-only analysis for @{username}. You can filter, inspect, and export results as CSV / TXT / JSON.",
+      targetSampledNotice:
+        "Sample Analysis: Instagram limited @{username}'s follower list to the first {count} accounts. Results reflect this sample only.",
+      switchTargetBtn: "Switch Account",
 
       setupTitle: "Select Posts to Analyze",
       setupDesc:

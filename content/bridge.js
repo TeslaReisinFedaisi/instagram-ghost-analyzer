@@ -19,8 +19,81 @@
   const capturedPostsByOwner = new Map(); // ownerUsername(lower) -> Map(pk -> post)
   const capturedAllPosts = new Map(); // pk -> post
   const capturedCodeToPk = new Map(); // shortcode -> pk
+  const capturedProfiles = new Map(); // username(lower) -> profile summary
   const capturedLikersByKey = new Map(); // pk or code -> Map(key -> user)
   const capturedCommentsByKey = new Map(); // pk or code -> Map(key -> user)
+
+  const RESERVED_PATHS = new Set([
+    "explore", "reels", "direct", "accounts", "stories", "create",
+    "notifications", "p", "reel", "tv", "about", "developer", "legal",
+    "challenge", "checkpoint", "session", "graphql", "api", "your_activity",
+    "archive", "saved", "nametag", "directory", "web"
+  ]);
+
+  function recordProfileNode(raw) {
+    if (!raw || typeof raw !== "object") return;
+    const username = String(raw.username || "").trim();
+    const id = String(raw.pk || raw.id || raw.pk_id || "");
+    if (!username || !/^[A-Za-z0-9._]{1,30}$/.test(username)) return;
+    if (id && !/^\d{4,20}$/.test(id)) return;
+
+    const key = username.toLowerCase();
+    const prev = capturedProfiles.get(key) || {};
+    const followerCount =
+      typeof raw.follower_count === "number"
+        ? raw.follower_count
+        : typeof raw.edge_followed_by?.count === "number"
+        ? raw.edge_followed_by.count
+        : prev.follower_count ?? null;
+    const mediaCount =
+      typeof raw.media_count === "number"
+        ? raw.media_count
+        : typeof raw.edge_owner_to_timeline_media?.count === "number"
+        ? raw.edge_owner_to_timeline_media.count
+        : prev.media_count ?? null;
+    const followedByViewer =
+      typeof raw.friendship_status?.following === "boolean"
+        ? raw.friendship_status.following
+        : typeof raw.followed_by_viewer === "boolean"
+        ? raw.followed_by_viewer
+        : prev.followed_by_viewer ?? null;
+
+    capturedProfiles.set(key, {
+      id: id || prev.id || "",
+      username,
+      full_name: String(raw.full_name ?? prev.full_name ?? ""),
+      profile_pic_url: String(raw.profile_pic_url_hd || raw.profile_pic_url || prev.profile_pic_url || ""),
+      is_private: typeof raw.is_private === "boolean" ? raw.is_private : prev.is_private ?? null,
+      is_verified: typeof raw.is_verified === "boolean" ? raw.is_verified : Boolean(prev.is_verified),
+      followed_by_viewer: followedByViewer,
+      follower_count: followerCount,
+      media_count: mediaCount
+    });
+  }
+
+  function scanPayloadForProfiles(obj, depth = 0) {
+    if (!obj || typeof obj !== "object" || depth > 10) return;
+    if (
+      typeof obj.username === "string" &&
+      (obj.follower_count != null ||
+        obj.edge_followed_by != null ||
+        typeof obj.is_private === "boolean" ||
+        obj.friendship_status != null)
+    ) {
+      recordProfileNode(obj);
+    }
+    if (Array.isArray(obj)) {
+      for (let i = 0; i < Math.min(obj.length, 25); i += 1) {
+        scanPayloadForProfiles(obj[i], depth + 1);
+      }
+      return;
+    }
+    for (const [k, v] of Object.entries(obj)) {
+      if (!v || typeof v !== "object") continue;
+      if (k === "users" || k === "likers" || k === "comments") continue;
+      scanPayloadForProfiles(v, depth + 1);
+    }
+  }
 
   function loadLearnedBlueprints() {
     try {
@@ -100,6 +173,8 @@
     };
 
     capturedCodeToPk.set(code, pk);
+    if (node.user) recordProfileNode(node.user);
+    else if (node.owner) recordProfileNode(node.owner);
     const existing = capturedAllPosts.get(pk);
     if (!existing || normalized.like_count > existing.like_count || (!existing.thumbnail && normalized.thumbnail)) {
       capturedAllPosts.set(pk, normalized);
@@ -269,16 +344,24 @@
           meta.isGraphql = true;
           meta.friendlyName = friendlyName;
           meta.docId = docId;
-          if (varsRaw) {
-            try {
-              meta.variables = JSON.parse(varsRaw);
-              if (typeof meta.variables?.username === "string") {
-                meta.ownerHint = meta.variables.username.toLowerCase();
-              }
-            } catch {
-              // ignore
-            }
+      if (varsRaw) {
+        try {
+          meta.variables = JSON.parse(varsRaw);
+          if (typeof meta.variables?.username === "string") {
+            meta.ownerHint = meta.variables.username.toLowerCase();
+          } else if (typeof meta.variables?.data?.username === "string") {
+            meta.ownerHint = meta.variables.data.username.toLowerCase();
           }
+        } catch {
+          // ignore
+        }
+      }
+      if (!meta.ownerHint) {
+        const pm = /^\/([A-Za-z0-9._]{1,30})(?:\/(?:reels|tagged)?)?\/?$/.exec(window.location.pathname || "");
+        if (pm && !RESERVED_PATHS.has(pm[1].toLowerCase())) {
+          meta.ownerHint = pm[1].toLowerCase();
+        }
+      }
         }
       }
     } catch {
@@ -294,6 +377,23 @@
     for (const u of users) {
       map.set(u.id || "@" + u.username, u);
     }
+  }
+
+  function locateProfilePostSlots(variables, prefix = []) {
+    const slots = [];
+    if (!variables || typeof variables !== "object") return slots;
+    for (const [k, v] of Object.entries(variables)) {
+      const path = [...prefix, k];
+      const kl = k.toLowerCase();
+      if (kl === "username" && typeof v === "string") {
+        slots.push({ path, type: "username", sample: v });
+      } else if ((kl === "after" || kl === "max_id") && (typeof v === "string" || v === null)) {
+        slots.push({ path, type: "cursor", sample: v });
+      } else if (v && typeof v === "object" && !Array.isArray(v)) {
+        slots.push(...locateProfilePostSlots(v, path));
+      }
+    }
+    return slots;
   }
 
   function inspectResponse(meta, text) {
@@ -313,13 +413,56 @@
       if (!chunks.length) return;
 
       for (const parsed of chunks) {
-        // 1. Capture profile posts
+        // 0. Capture profile metadata (target user ID, privacy, follower count)
+        if (
+          text.includes("follower_count") ||
+          text.includes("edge_followed_by") ||
+          text.includes("is_private") ||
+          meta.url.includes("web_profile_info")
+        ) {
+          scanPayloadForProfiles(parsed);
+        }
+
+        // 1. Capture profile posts + learn live profilePosts GraphQL blueprint!
         if (
           text.includes("xdt_api__v1__feed__user_timeline_graphql_connection") ||
           text.includes("edge_owner_to_timeline_media") ||
           meta.url.includes("/api/v1/feed/user/")
         ) {
           scanPayloadForPosts(parsed, meta.ownerHint);
+
+          if (
+            meta.isGraphql &&
+            meta.docId &&
+            meta.variables &&
+            text.includes("xdt_api__v1__feed__user_timeline_graphql_connection")
+          ) {
+            const slots = locateProfilePostSlots(meta.variables);
+            const hasUsername = slots.some((s) => s.type === "username");
+            if (hasUsername) {
+              const hasActiveCursor = slots.some((s) => s.type === "cursor" && Boolean(s.sample));
+              const bpKind = hasActiveCursor ? "profilePostsPage" : "profilePosts";
+              saveLearnedBlueprint(bpKind, {
+                transport: "graphql",
+                url: meta.url,
+                friendlyName: meta.friendlyName,
+                docId: meta.docId,
+                variablesTemplate: meta.variables,
+                slots
+              });
+              // Also populate primary profilePosts if we haven't seen page-1 yet
+              if (hasActiveCursor && !learnedBlueprints.profilePosts) {
+                saveLearnedBlueprint("profilePosts", {
+                  transport: "graphql",
+                  url: meta.url,
+                  friendlyName: meta.friendlyName,
+                  docId: meta.docId,
+                  variablesTemplate: meta.variables,
+                  slots
+                });
+              }
+            }
+          }
         }
 
         // 2. Capture likers / comments queries & live blueprints
@@ -449,14 +592,16 @@
     try {
       for (const s of document.querySelectorAll('script[type="application/json"]')) {
         const txt = s.textContent || "";
-        if (
-          !txt.includes("xdt_api__v1__feed__user_timeline_graphql_connection") &&
-          !txt.includes("edge_owner_to_timeline_media")
-        ) {
-          continue;
-        }
+        const hasPosts =
+          txt.includes("xdt_api__v1__feed__user_timeline_graphql_connection") ||
+          txt.includes("edge_owner_to_timeline_media");
+        const hasProfile =
+          txt.includes("follower_count") || txt.includes("edge_followed_by");
+        if (!hasPosts && !hasProfile) continue;
         try {
-          scanPayloadForPosts(JSON.parse(txt), ownerHint);
+          const parsed = JSON.parse(txt);
+          if (hasPosts) scanPayloadForPosts(parsed, ownerHint);
+          if (hasProfile) scanPayloadForProfiles(parsed);
         } catch {
           // ignore
         }
@@ -465,6 +610,44 @@
       // ignore
     }
   }
+
+  function getPageProfileInfo() {
+    const m = /^\/([A-Za-z0-9._]{1,30})(?:\/(?:reels|tagged)?)?\/?$/.exec(window.location.pathname || "");
+    if (!m) return { pageUsername: "", profile: null };
+    const candidate = m[1];
+    if (RESERVED_PATHS.has(candidate.toLowerCase())) return { pageUsername: "", profile: null };
+    scanDocumentEmbeddedScripts(candidate.toLowerCase());
+    return {
+      pageUsername: candidate,
+      profile: capturedProfiles.get(candidate.toLowerCase()) || null
+    };
+  }
+
+  // Notify isolated UI on SPA route changes so active profile banner stays in sync
+  let lastPath = window.location.pathname;
+  function notifyIfNavigated() {
+    if (window.location.pathname === lastPath) return;
+    lastPath = window.location.pathname;
+    setTimeout(() => {
+      window.postMessage(
+        { source: CHANNEL_OUT, event: "PAGE_NAVIGATED", ...getPageProfileInfo() },
+        window.location.origin
+      );
+    }, 350);
+  }
+  const origPushState = history.pushState;
+  const origReplaceState = history.replaceState;
+  history.pushState = function (...args) {
+    const r = origPushState.apply(this, args);
+    notifyIfNavigated();
+    return r;
+  };
+  history.replaceState = function (...args) {
+    const r = origReplaceState.apply(this, args);
+    notifyIfNavigated();
+    return r;
+  };
+  window.addEventListener("popstate", notifyIfNavigated);
 
   // --- Instagram Context Helpers ---
   function pageModule(name) {
@@ -688,6 +871,18 @@
 
     if (action === "GET_CAPTURED_POSTS") {
       reply(id, { ok: true, result: getCapturedPosts(data?.username) });
+      return;
+    }
+
+    if (action === "GET_CAPTURED_PROFILE") {
+      const key = String(data?.username || "").toLowerCase();
+      scanDocumentEmbeddedScripts(key);
+      reply(id, { ok: true, result: key ? capturedProfiles.get(key) || null : null });
+      return;
+    }
+
+    if (action === "GET_PAGE_PROFILE") {
+      reply(id, { ok: true, result: getPageProfileInfo() });
       return;
     }
 

@@ -87,6 +87,12 @@
       return;
     }
 
+    if (msg.event === "PAGE_NAVIGATED") {
+      state.pageProfileUsername = msg.pageUsername || "";
+      emit("render");
+      return;
+    }
+
     if (!msg.id) return;
     const resolver = pendingRpc.get(msg.id);
     if (!resolver) return;
@@ -155,9 +161,45 @@
     return "custom";
   }
 
-  function createCheckpoint(viewerId, selectedPosts, includeComments, hybridFollowers = null) {
+  function checkpointKeyFor(targetId, isOwn = true) {
+    return isOwn ? CHECKPOINT_KEY : `igg_scan_v2_${targetId}`;
+  }
+
+  function lastScanKeyFor(targetId, isOwn = true) {
+    return isOwn ? LAST_SCAN_KEY : `igg_last_scan_v2_${targetId}`;
+  }
+
+  function prevGhostsKeyFor(targetId, isOwn = true) {
+    return isOwn ? PREV_GHOSTS_KEY : `igg_prev_ghosts_v2_${targetId}`;
+  }
+
+  function isOwnTarget() {
+    if (state.targetMode !== "external") return true;
+    const viewerId = getCookie("ds_user_id");
+    if (state.targetProfile?.id && viewerId && String(state.targetProfile.id) === String(viewerId)) return true;
+    return false;
+  }
+
+  function activeTargetId() {
+    if (!isOwnTarget() && state.targetProfile?.id) return String(state.targetProfile.id);
+    return String(getCookie("ds_user_id") || "local");
+  }
+
+  function activeTargetUsername() {
+    if (!isOwnTarget() && state.targetProfile?.username) return String(state.targetProfile.username);
+    return String(state.viewerUsername || "");
+  }
+
+  function createCheckpoint(viewerId, targetInfo, selectedPosts, includeComments, hybridFollowers = null) {
+    const isOwn = Boolean(targetInfo?.isOwnAccount ?? true);
+    const targetId = String(targetInfo?.id || viewerId);
+    const targetUsername = String(targetInfo?.username || "");
+    const useHybrid = isOwn && Boolean(hybridFollowers && hybridFollowers.length);
     return {
       viewerId: String(viewerId),
+      targetId,
+      targetUsername,
+      isOwnAccount: isOwn,
       savedAt: Date.now(),
       selectedPosts: selectedPosts.map((p) => ({
         pk: p.pk,
@@ -168,17 +210,18 @@
         product_type: p.product_type || ""
       })),
       includeComments: Boolean(includeComments),
-      hybridMode: Boolean(hybridFollowers && hybridFollowers.length),
+      hybridMode: useHybrid,
       postLikers: {}, // { [pk]: { ids: [], usernames: [], truncated: bool, done: bool } }
       postCommenters: {}, // { [pk]: { ids: [], usernames: [], done: bool } }
       truncatedPosts: [],
       likersDone: false,
       commentsDone: !includeComments,
-      followers: hybridFollowers ? [...hybridFollowers] : [],
+      followers: useHybrid ? [...hybridFollowers] : [],
       followersCursor: "",
-      followersDone: Boolean(hybridFollowers && hybridFollowers.length),
+      followersDone: useHybrid,
       followersGap: false,
-      followersTotal: hybridFollowers ? hybridFollowers.length : null,
+      followersSampled: false,
+      followersTotal: useHybrid ? hybridFollowers.length : targetInfo?.follower_count || null,
       retryAfter: 0,
       signedOutAt: 0,
       autoResume: false,
@@ -187,16 +230,23 @@
     };
   }
 
-  function loadCheckpoint() {
+  function loadCheckpoint(targetId = null, isOwn = true) {
     try {
-      const raw = localStorage.getItem(CHECKPOINT_KEY);
+      const key = checkpointKeyFor(targetId || getCookie("ds_user_id") || "local", isOwn);
+      const raw = localStorage.getItem(key);
       if (!raw) return null;
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== "object" || !parsed.viewerId) return null;
       if (!Array.isArray(parsed.selectedPosts) || !parsed.selectedPosts.length) return null;
       if (Date.now() - Number(parsed.savedAt || 0) > CHECKPOINT_TTL) return null;
       if (parsed.likersDone && parsed.commentsDone && parsed.followersDone) return null;
-      return parsed;
+      return {
+        targetId: String(parsed.targetId || parsed.viewerId),
+        targetUsername: String(parsed.targetUsername || ""),
+        isOwnAccount: parsed.isOwnAccount ?? true,
+        followersSampled: Boolean(parsed.followersSampled),
+        ...parsed
+      };
     } catch {
       return null;
     }
@@ -209,9 +259,10 @@
   function saveCheckpoint(cp) {
     if (!cp) return;
     cp.savedAt = Date.now();
+    const key = checkpointKeyFor(cp.targetId || cp.viewerId, cp.isOwnAccount !== false);
     try {
       localStorage.setItem(
-        CHECKPOINT_KEY,
+        key,
         JSON.stringify({
           ...cp,
           followers: (cp.followers || []).map(storedFollower)
@@ -222,32 +273,35 @@
     }
   }
 
-  function clearCheckpoint() {
+  function clearCheckpoint(cpOverride = null) {
+    const cp = cpOverride || state.checkpoint;
+    const isOwn = cp ? cp.isOwnAccount !== false : isOwnTarget();
+    const tid = cp ? cp.targetId || cp.viewerId : activeTargetId();
     state.checkpoint = null;
     state.partial = false;
     try {
-      localStorage.removeItem(CHECKPOINT_KEY);
+      localStorage.removeItem(checkpointKeyFor(tid, isOwn));
     } catch {
       // ignore
     }
   }
 
-  function loadPrevGhostSet(viewerId) {
+  function loadPrevGhostSet(targetId, isOwn = true) {
     try {
-      const raw = JSON.parse(localStorage.getItem(PREV_GHOSTS_KEY) || "null");
-      if (!raw || String(raw.viewerId) !== String(viewerId) || !Array.isArray(raw.usernames)) return null;
+      const raw = JSON.parse(localStorage.getItem(prevGhostsKeyFor(targetId, isOwn)) || "null");
+      if (!raw || String(raw.targetId || raw.viewerId) !== String(targetId) || !Array.isArray(raw.usernames)) return null;
       return new Set(raw.usernames.map((u) => String(u).toLowerCase()));
     } catch {
       return null;
     }
   }
 
-  function savePrevGhostSet(viewerId, users) {
+  function savePrevGhostSet(targetId, users, isOwn = true) {
     try {
       const usernames = users.filter((u) => u.tier === "ghost").map((u) => String(u.username).toLowerCase());
       localStorage.setItem(
-        PREV_GHOSTS_KEY,
-        JSON.stringify({ viewerId: String(viewerId || ""), savedAt: Date.now(), usernames })
+        prevGhostsKeyFor(targetId, isOwn),
+        JSON.stringify({ viewerId: String(targetId || ""), targetId: String(targetId || ""), savedAt: Date.now(), usernames })
       );
     } catch {
       // ignore
@@ -276,9 +330,15 @@
 
   function saveLastScan(savedAt = Date.now(), users = state.users, meta = {}) {
     const viewerId = getCookie("ds_user_id") || "local";
+    const isOwn = meta.isOwnAccount ?? isOwnTarget();
+    const targetId = String(meta.targetId ?? activeTargetId());
+    const targetUsername = String(meta.targetUsername ?? activeTargetUsername());
     const ghosts = users.filter((u) => u.tier === "ghost");
     const payload = {
       viewerId,
+      targetId,
+      targetUsername,
+      isOwnAccount: isOwn,
       savedAt,
       users,
       analyzedPostCount: meta.analyzedPostCount ?? state.analyzedPostCount,
@@ -286,10 +346,12 @@
       hybridMode: Boolean(meta.hybridMode ?? state.hybridMode),
       unverified: Boolean(meta.unverified ?? state.unverified),
       truncatedPosts: meta.truncatedPosts ?? state.truncatedPosts ?? [],
-      followersGap: Boolean(meta.followersGap ?? state.followersGap)
+      followersGap: Boolean(meta.followersGap ?? state.followersGap),
+      followersSampled: Boolean(meta.followersSampled ?? state.followersSampled)
     };
 
-    const write = (list) => localStorage.setItem(LAST_SCAN_KEY, JSON.stringify({ ...payload, users: list }));
+    const key = lastScanKeyFor(targetId, isOwn);
+    const write = (list) => localStorage.setItem(key, JSON.stringify({ ...payload, users: list }));
     try {
       write(users);
     } catch {
@@ -304,20 +366,25 @@
       }
     }
 
-    syncExtensionSummary({
-      ghostCount: ghosts.length,
-      followersCount: users.length,
-      analyzedPostCount: payload.analyzedPostCount,
-      savedAt
-    });
+    if (isOwn) {
+      syncExtensionSummary({
+        ghostCount: ghosts.length,
+        followersCount: users.length,
+        analyzedPostCount: payload.analyzedPostCount,
+        targetUsername,
+        savedAt
+      });
+    }
   }
 
-  function loadLastScan() {
+  function loadLastScan(targetId = null, isOwn = null) {
     try {
-      const saved = JSON.parse(localStorage.getItem(LAST_SCAN_KEY) || "null");
+      const own = isOwn === null ? isOwnTarget() : Boolean(isOwn);
+      const tid = targetId || activeTargetId();
+      const saved = JSON.parse(localStorage.getItem(lastScanKeyFor(tid, own)) || "null");
       if (!saved || !Array.isArray(saved.users) || !saved.viewerId) return null;
       const currentViewer = getCookie("ds_user_id");
-      if (saved.viewerId !== "local" && currentViewer && String(saved.viewerId) !== String(currentViewer)) {
+      if (own && saved.viewerId !== "local" && currentViewer && String(saved.viewerId) !== String(currentViewer)) {
         return null;
       }
       if (Date.now() - Number(saved.savedAt || 0) > CHECKPOINT_TTL * 7) return null;
@@ -350,6 +417,13 @@
     mode: "setup", // setup | scanning | results | removing | removeDone
     activeTab: "ghost", // ghost | low | active | whitelist
 
+    // Target account state (v2.0)
+    targetMode: "own", // own | external
+    targetInput: "",
+    targetLoading: false,
+    targetProfile: null,
+    pageProfileUsername: "",
+
     // Post selection state
     posts: [],
     postsLoading: false,
@@ -377,14 +451,18 @@
     // Results state
     users: [], // followers with { tier, touchedPosts, likesCount, commentsCount, isNewGhost }
     analyzedPostCount: 3,
+    analyzedTargetUsername: "",
+    analyzedIsOwn: true,
     hybridMode: false,
     truncatedPosts: [],
     followersGap: false,
+    followersSampled: false,
     unverified: false,
     partial: false,
     coverage: "",
     selected: new Set(),
     whitelist: new Set(persisted.whitelist || []),
+    whitelistsByTarget: persisted.whitelistsByTarget || {},
     protectFollowing: Boolean(persisted.protectFollowing ?? false),
     followingLoading: false,
     followingLoadedCount: 0,
@@ -424,12 +502,27 @@
     return () => listeners.delete(fn);
   }
 
+  function syncWhitelistForTarget() {
+    if (isOwnTarget()) {
+      const stored = loadStored();
+      state.whitelist = new Set(stored.whitelist || []);
+    } else {
+      const tid = activeTargetId();
+      state.whitelist = new Set(state.whitelistsByTarget?.[tid] || []);
+    }
+  }
+
   function persist() {
     try {
+      if (!isOwnTarget() && state.targetProfile?.id) {
+        state.whitelistsByTarget[String(state.targetProfile.id)] = [...state.whitelist];
+      }
+      const ownWhitelist = isOwnTarget() ? [...state.whitelist] : loadStored().whitelist || [];
       localStorage.setItem(
         STORAGE_KEY,
         JSON.stringify({
-          whitelist: [...state.whitelist],
+          whitelist: ownWhitelist,
+          whitelistsByTarget: state.whitelistsByTarget,
           protectFollowing: state.protectFollowing,
           timings: state.timings,
           includeComments: state.includeComments,
@@ -915,10 +1008,83 @@
   }
 
   async function fetchPostsViaRelayGraphql(username, cursor = "") {
-    const ctx = await bridgeCall("GET_CONTEXT", { viewerId: getCookie("ds_user_id") || "" });
     const tokens = await bridgeCall("GET_WEB_TOKENS");
     if (!tokens?.fbDtsg || !tokens?.lsd) return null;
+    const csrf = getCookie("csrftoken") || "";
+    const viewerId = getCookie("ds_user_id") || "";
 
+    // 1. First try our self-learned live profilePosts GraphQL blueprint (always matches current Instagram version!)
+    try {
+      const blueprints = (await bridgeCall("GET_LEARNED_BLUEPRINTS").catch(() => ({}))) || {};
+      const bp = cursor ? blueprints.profilePostsPage || blueprints.profilePosts : blueprints.profilePosts;
+      if (bp?.transport === "graphql" && bp.docId && bp.variablesTemplate) {
+        const vars = JSON.parse(JSON.stringify(bp.variablesTemplate));
+        for (const slot of bp.slots || []) {
+          if (slot.type === "username") setNestedPath(vars, slot.path, String(username));
+          else if (slot.type === "cursor") setNestedPath(vars, slot.path, cursor || null);
+        }
+        if (!cursor && "after" in vars) vars.after = null;
+
+        const params = {
+          av: viewerId,
+          __d: "www",
+          __user: "0",
+          __a: "1",
+          __comet_req: "7",
+          fb_dtsg: tokens.fbDtsg,
+          jazoest: jazoest(tokens.fbDtsg),
+          lsd: tokens.lsd,
+          fb_api_caller_class: "RelayModern",
+          fb_api_req_friendly_name: bp.friendlyName || "PolarisProfilePostsQuery",
+          variables: JSON.stringify(vars),
+          server_timestamps: "true",
+          doc_id: bp.docId
+        };
+        if (tokens.revision) {
+          params.__rev = tokens.revision;
+          params.__spin_r = tokens.revision;
+        }
+
+        const res = await bridgeCall("FETCH", {
+          url: bp.url || "/graphql/query",
+          method: "POST",
+          headers: {
+            "content-type": "application/x-www-form-urlencoded",
+            "x-csrftoken": csrf,
+            "x-fb-friendly-name": bp.friendlyName || "PolarisProfilePostsQuery",
+            "x-fb-lsd": tokens.lsd,
+            "x-ig-app-id": IG_APP_ID
+          },
+          body: new URLSearchParams(params).toString(),
+          attachIgContext: true
+        });
+        if (res?.ok && res.text) {
+          const json = JSON.parse(res.text.replace(/^for \(;;\);/, ""));
+          const conn = findTimelineConnection(json?.data);
+          if (conn && Array.isArray(conn.edges)) {
+            const items = conn.edges
+              .map((edge) => {
+                const node = edge?.node || edge;
+                if (!node) return null;
+                if (node.pk || node.image_versions2) return normalizePost(node);
+                return normalizeGraphEdgePost(edge);
+              })
+              .filter((p) => p && p.pk);
+            const pageInfo = conn.page_info || {};
+            return {
+              items,
+              nextCursor: pageInfo.has_next_page && pageInfo.end_cursor ? String(pageInfo.end_cursor) : "",
+              hasMore: Boolean(pageInfo.has_next_page && pageInfo.end_cursor)
+            };
+          }
+        }
+      }
+    } catch {
+      // fall through to window.require docIds
+    }
+
+    // 2. Fallback: docIds from window.require
+    const ctx = await bridgeCall("GET_CONTEXT", { viewerId });
     const docIds = ctx?.relayDocIds || {};
     const candidates = [
       ["PolarisProfilePostsQuery", docIds.PolarisProfilePostsQuery_instagramRelayOperation],
@@ -926,7 +1092,6 @@
       ["PolarisProfilePostsDirectQuery", docIds.PolarisProfilePostsDirectQuery_instagramRelayOperation]
     ].filter(([, id]) => Boolean(id));
 
-    const csrf = getCookie("csrftoken") || "";
     for (const [friendlyName, docId] of candidates) {
       const variables = cursor
         ? {
@@ -1101,11 +1266,212 @@
     emit("render");
   }
 
+  // --- Target Account Resolution (v2.0) ---
+  function parseTargetUsernameInput(raw) {
+    const str = String(raw || "").trim();
+    if (!str) return "";
+    const urlMatch = /instagram\.com\/([A-Za-z0-9._]{1,30})(?:\/|$|\?)/i.exec(str);
+    const cleaned = (urlMatch ? urlMatch[1] : str).replace(/^@/, "").trim();
+    return /^[A-Za-z0-9._]{1,30}$/.test(cleaned) ? cleaned : "";
+  }
+
+  async function detectCurrentPageProfile() {
+    try {
+      const info = await bridgeCall("GET_PAGE_PROFILE");
+      state.pageProfileUsername = info?.pageUsername || "";
+      if (!state.viewerUsername) {
+        const viewerId = getCookie("ds_user_id");
+        if (viewerId) {
+          const ctx = await bridgeCall("GET_CONTEXT", { viewerId }).catch(() => null);
+          if (ctx?.viewerUsername) state.viewerUsername = ctx.viewerUsername;
+        }
+      }
+      emit("render");
+    } catch {
+      // ignore
+    }
+  }
+
+  function switchTargetMode(mode) {
+    const next = mode === "external" ? "external" : "own";
+    if (state.targetMode === next) return;
+    state.targetMode = next;
+    state.error = "";
+    state.errorDetail = "";
+    state.posts = [];
+    state.selectedPostIds.clear();
+    state.postsCursor = "";
+    state.postsHasMore = false;
+    state.selected.clear();
+    if (next === "own") {
+      state.targetProfile = null;
+    }
+    syncWhitelistForTarget();
+    state.checkpoint = loadCheckpoint(activeTargetId(), isOwnTarget());
+    state.mode = "setup";
+    emit("render");
+  }
+
+  async function selectExternalTarget(rawInput) {
+    const username = parseTargetUsernameInput(rawInput);
+    if (!username) {
+      emit("toast", t("targetInvalidInput"));
+      return;
+    }
+
+    const viewerId = getCookie("ds_user_id");
+    if (!viewerId) {
+      state.error = t("cookieMissing");
+      emit("render");
+      return;
+    }
+
+    state.targetMode = "external";
+    state.targetInput = username;
+    state.targetLoading = true;
+    state.error = "";
+    state.errorDetail = "";
+    state.posts = [];
+    state.selectedPostIds.clear();
+    state.mode = "setup";
+    emit("render");
+
+    try {
+      const viewerUname = await resolveViewerUsername(viewerId);
+      let profile = null;
+
+      try {
+        const cached = await bridgeCall("GET_CAPTURED_PROFILE", { username });
+        if (cached?.id) profile = cached;
+      } catch {
+        // continue
+      }
+
+      let preloadedPosts = [];
+      if (!profile || profile.is_private === null || !profile.id) {
+        try {
+          const json = await igFetch(`/api/v1/users/web_profile_info/?username=${encodeURIComponent(username)}`);
+          const u = json?.data?.user;
+          if (u?.id) {
+            profile = {
+              id: String(u.id),
+              username: String(u.username || username),
+              full_name: String(u.full_name || ""),
+              profile_pic_url: String(u.profile_pic_url_hd || u.profile_pic_url || ""),
+              is_private: Boolean(u.is_private),
+              is_verified: Boolean(u.is_verified),
+              followed_by_viewer: Boolean(u.followed_by_viewer),
+              follower_count: Number(u.edge_followed_by?.count ?? 0),
+              media_count: Number(u.edge_owner_to_timeline_media?.count ?? 0)
+            };
+            const edges = u.edge_owner_to_timeline_media?.edges;
+            if (Array.isArray(edges) && edges.length) {
+              preloadedPosts = edges.map(normalizeGraphEdgePost).filter(Boolean);
+            }
+          }
+        } catch (err) {
+          if (err?.kind !== "http") throw err;
+        }
+      }
+
+      if (!profile?.id) {
+        const res = await bridgeCall("FETCH", { url: `/${encodeURIComponent(username)}/?hl=en`, method: "GET" });
+        if (res?.ok && res.text) {
+          const html = res.text;
+          const escU = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          const idMatch =
+            /"profilePage_(\d{4,20})"/.exec(html) ||
+            new RegExp(`"username"\\s*:\\s*"${escU}"[^]{0,1200}?"id"\\s*:\\s*"(\\d{4,20})"`, "i").exec(html) ||
+            new RegExp(`"id"\\s*:\\s*"(\\d{4,20})"[^]{0,1200}?"username"\\s*:\\s*"${escU}"`, "i").exec(html);
+          if (idMatch && idMatch[1]) {
+            const privMatch = /"is_private"\s*:\s*(true|false)/.exec(html);
+            const folMatch = /"followed_by_viewer"\s*:\s*(true|false)/.exec(html);
+            const verMatch = /"is_verified"\s*:\s*(true|false)/.exec(html);
+            const fcMatch = /([\d.,]+)([KMB]?) Followers,/.exec(html);
+            const scale = { "": 1, K: 1e3, M: 1e6, B: 1e9 };
+            const fc = fcMatch ? Math.round(Number(fcMatch[1].replace(/,/g, "")) * scale[fcMatch[2]]) : null;
+            profile = {
+              id: idMatch[1],
+              username,
+              full_name: "",
+              profile_pic_url: "",
+              is_private: privMatch ? privMatch[1] === "true" : false,
+              is_verified: verMatch ? verMatch[1] === "true" : false,
+              followed_by_viewer: folMatch ? folMatch[1] === "true" : false,
+              follower_count: Number.isFinite(fc) ? fc : null,
+              media_count: null
+            };
+          }
+        }
+      }
+
+      if (!profile?.id) {
+        state.targetProfile = null;
+        state.error = t("targetNotFound", { username });
+        state.targetLoading = false;
+        emit("render");
+        return;
+      }
+
+      const own =
+        String(profile.id) === String(viewerId) ||
+        (viewerUname && profile.username.toLowerCase() === viewerUname.toLowerCase());
+
+      if (own) {
+        state.targetMode = "own";
+        state.targetProfile = null;
+        state.targetLoading = false;
+        syncWhitelistForTarget();
+        state.checkpoint = loadCheckpoint(viewerId, true);
+        await loadRecentPosts(false);
+        return;
+      }
+
+      state.targetProfile = { ...profile, isOwnAccount: false };
+      syncWhitelistForTarget();
+      state.checkpoint = loadCheckpoint(profile.id, false);
+
+      if (profile.is_private === true && profile.followed_by_viewer !== true) {
+        state.error = t("targetPrivateBlocked", { username: profile.username });
+        state.targetLoading = false;
+        emit("render");
+        return;
+      }
+
+      state.targetLoading = false;
+      if (preloadedPosts.length) {
+        state.posts = preloadedPosts;
+        selectQuickPosts(Math.min(3, preloadedPosts.length));
+        emit("render");
+      } else {
+        await loadRecentPosts(false);
+      }
+    } catch (error) {
+      console.error("[IGGhost] failed to resolve target profile:", error);
+      state.error = error?.message || t("targetNotFound", { username });
+      state.errorDetail = error?.detail || "";
+      state.targetLoading = false;
+      emit("render");
+    }
+  }
+
   async function loadRecentPosts(append = false) {
     if (state.postsLoading) return;
     const viewerId = getCookie("ds_user_id");
     if (!viewerId) {
       state.error = t("cookieMissing");
+      emit("render");
+      return;
+    }
+
+    const own = isOwnTarget();
+    if (!own && !state.targetProfile?.username) {
+      if (state.targetInput) return selectExternalTarget(state.targetInput);
+      emit("toast", t("targetInvalidInput"));
+      return;
+    }
+    if (!own && state.targetProfile.is_private === true && state.targetProfile.followed_by_viewer !== true) {
+      state.error = t("targetPrivateBlocked", { username: state.targetProfile.username });
       emit("render");
       return;
     }
@@ -1118,7 +1484,7 @@
 
     const tried = [];
     try {
-      const username = await resolveViewerUsername(viewerId);
+      const username = own ? await resolveViewerUsername(viewerId) : state.targetProfile.username;
       const cursorParam = append && state.postsCursor ? `&max_id=${encodeURIComponent(state.postsCursor)}` : "";
 
       let items = [];
@@ -1258,9 +1624,14 @@
         }
       }
 
-      if (!items.length && lastErr) {
-        lastErr.detail = `user=${username || "?"} · ${tried.join(", ")}`;
-        throw lastErr;
+      if (!items.length) {
+        if (!own) {
+          state.error = t("targetOpenProfileHint", { username });
+          state.errorDetail = `user=${username || "?"} · ${tried.join(", ")}`;
+        } else if (lastErr) {
+          lastErr.detail = `user=${username || "?"} · ${tried.join(", ")}`;
+          throw lastErr;
+        }
       }
 
       if (append) {
@@ -1268,13 +1639,12 @@
         for (const p of items) {
           if (!seen.has(p.pk)) state.posts.push(p);
         }
-      } else {
+      } else if (items.length) {
         state.posts = items;
-        if (items.length) selectQuickPosts(Math.min(3, items.length));
-        else {
-          state.error = t("noPostsFound");
-          state.errorDetail = `user=${username || "?"} · ${tried.join(", ")}`;
-        }
+        selectQuickPosts(Math.min(3, items.length));
+      } else if (!state.error) {
+        state.error = t("noPostsFound");
+        state.errorDetail = `user=${username || "?"} · ${tried.join(", ")}`;
       }
 
       state.postsCursor = nextCursor;
@@ -1498,12 +1868,13 @@
     return null;
   }
 
-  async function replayLearnedEngagementQuery(kind, blueprint, post, viewerId, cursor = "") {
+  async function replayLearnedEngagementQuery(kind, blueprint, post, viewerId, targetId, cursor = "") {
     if (!blueprint) return null;
+    const ownerId = String(targetId || viewerId || "");
 
     if (blueprint.transport === "rest" && blueprint.urlTemplate) {
       let url = blueprint.urlTemplate
-        .replace("{full_id}", `${post.pk}_${viewerId}`)
+        .replace("{full_id}", `${post.pk}_${ownerId}`)
         .replace("{pk}", String(post.pk));
       if (cursor) url += (url.includes("?") ? "&" : "?") + `max_id=${encodeURIComponent(cursor)}`;
       const json = await igFetch(url);
@@ -1524,7 +1895,7 @@
       const vars = JSON.parse(JSON.stringify(blueprint.variablesTemplate));
       for (const slot of blueprint.slots || []) {
         if (slot.type === "pk") setNestedPath(vars, slot.path, String(post.pk));
-        else if (slot.type === "full_id") setNestedPath(vars, slot.path, `${post.pk}_${viewerId}`);
+        else if (slot.type === "full_id") setNestedPath(vars, slot.path, `${post.pk}_${ownerId}`);
         else if (slot.type === "code") setNestedPath(vars, slot.path, String(post.code || ""));
         else if (slot.type === "cursor") setNestedPath(vars, slot.path, cursor || null);
       }
@@ -1570,6 +1941,7 @@
   async function collectPostLikers(cp) {
     const posts = cp.selectedPosts;
     const viewerId = cp.viewerId || getCookie("ds_user_id") || "";
+    const targetId = cp.targetId || viewerId;
     const blueprints = (await bridgeCall("GET_LEARNED_BLUEPRINTS").catch(() => ({}))) || {};
     let reqCount = 0;
 
@@ -1620,7 +1992,7 @@
           if (learned) {
             let result;
             try {
-              result = await replayLearnedEngagementQuery("likers", learned, post, viewerId, cursor);
+              result = await replayLearnedEngagementQuery("likers", learned, post, viewerId, targetId, cursor);
             } catch (err) {
               if (err?.status === 400 || err?.status === 404) {
                 await bridgeCall("CLEAR_LEARNED_BLUEPRINTS", { kind: "likers" }).catch(() => {});
@@ -1703,6 +2075,7 @@
 
     const posts = cp.selectedPosts;
     const viewerId = cp.viewerId || getCookie("ds_user_id") || "";
+    const targetId = cp.targetId || viewerId;
     const blueprints = (await bridgeCall("GET_LEARNED_BLUEPRINTS").catch(() => ({}))) || {};
     let reqCount = 0;
 
@@ -1759,7 +2132,7 @@
           if (learned) {
             let result;
             try {
-              result = await replayLearnedEngagementQuery("comments", learned, post, viewerId, minId);
+              result = await replayLearnedEngagementQuery("comments", learned, post, viewerId, targetId, minId);
             } catch (err) {
               if (err?.status === 400 || err?.status === 404) break;
               throw err;
@@ -1838,10 +2211,10 @@
       return { likeKeys, commentKeys };
     });
 
-    const viewerId = String(cp.viewerId || "");
+    const targetIdStr = String(cp.targetId || cp.viewerId || "");
 
     return dedupeUsers(cp.followers || [])
-      .filter((u) => String(u.id) !== viewerId)
+      .filter((u) => String(u.id) !== targetIdStr)
       .map((user) => {
         const idKey = String(user.id || "");
         const nameKey = "@" + String(user.username || "").toLowerCase();
@@ -1876,11 +2249,14 @@
       });
   }
 
-  async function collectFollowers(cp, viewerId) {
+  async function collectFollowers(cp) {
     if (cp.followersDone) return;
 
-    if (!cp.followersTotal) {
-      cp.followersTotal = await fetchProfileFollowerCount(viewerId);
+    const targetId = String(cp.targetId || cp.viewerId);
+    const isOwn = cp.isOwnAccount !== false;
+
+    if (!cp.followersTotal && isOwn) {
+      cp.followersTotal = await fetchProfileFollowerCount(targetId);
       saveCheckpoint(cp);
     }
 
@@ -1912,7 +2288,7 @@
         if (state.scanCancelled) return;
 
         const safeCount = Math.min(200, Math.max(1, Math.round(state.timings.usersPerRequest)));
-        const base = `/api/v1/friendships/${encodeURIComponent(viewerId)}/followers/?count=${safeCount}&search_surface=follow_list_page`;
+        const base = `/api/v1/friendships/${encodeURIComponent(targetId)}/followers/?count=${safeCount}&search_surface=follow_list_page`;
         const url = cursor ? `${base}&max_id=${encodeURIComponent(cursor)}` : base;
 
         const json = await igFetch(url);
@@ -1921,11 +2297,23 @@
         if (!Array.isArray(json?.users)) {
           throw scanError("format", t("scanFailed"), 200, "no users in followers reply");
         }
+
+        const batch = json.users.map(normalizeUser).filter((u) => u.id && u.username);
+
         if (json.should_limit_list_of_followers === true) {
+          if (batch.length) results.push(...batch);
+          if (!isOwn && results.length > 0) {
+            cp.followers = dedupeUsers(results);
+            cp.followersSampled = true;
+            cp.followersCursor = "";
+            cp.followersDone = true;
+            saveCheckpoint(cp);
+            pushProgress();
+            return;
+          }
           throw scanError("incomplete", t("limitedList"));
         }
 
-        const batch = json.users.map(normalizeUser).filter((u) => u.id && u.username);
         results.push(...batch);
 
         const nextCursor = json.next_max_id == null ? "" : String(json.next_max_id);
@@ -1974,17 +2362,22 @@
   }
 
   function showResultsFromCheckpoint(cp, complete) {
-    const prevSet = complete ? loadPrevGhostSet(cp.viewerId) : null;
+    const isOwn = cp.isOwnAccount !== false;
+    const targetId = String(cp.targetId || cp.viewerId);
+    const prevSet = complete ? loadPrevGhostSet(targetId, isOwn) : null;
     const classified = classifyFollowers(cp, prevSet);
-    if (complete) savePrevGhostSet(cp.viewerId, classified);
+    if (complete) savePrevGhostSet(targetId, classified, isOwn);
 
     state.users = classified;
     state.analyzedPostCount = cp.selectedPosts.length;
+    state.analyzedTargetUsername = String(cp.targetUsername || activeTargetUsername() || "");
+    state.analyzedIsOwn = isOwn;
     state.includeComments = Boolean(cp.includeComments);
     state.hybridMode = Boolean(cp.hybridMode);
     state.truncatedPosts = [...(cp.truncatedPosts || [])];
     state.followersGap = Boolean(cp.followersGap);
-    state.unverified = state.truncatedPosts.length > 0 || state.followersGap;
+    state.followersSampled = Boolean(cp.followersSampled);
+    state.unverified = !isOwn || state.truncatedPosts.length > 0 || state.followersGap || state.followersSampled;
     state.partial = !complete;
     state.coverage = "";
     state.selected.clear();
@@ -1993,12 +2386,16 @@
 
     if (complete) {
       saveLastScan(Date.now(), classified, {
+        isOwnAccount: isOwn,
+        targetId,
+        targetUsername: state.analyzedTargetUsername,
         analyzedPostCount: state.analyzedPostCount,
         includeComments: state.includeComments,
         hybridMode: state.hybridMode,
         unverified: state.unverified,
         truncatedPosts: state.truncatedPosts,
-        followersGap: state.followersGap
+        followersGap: state.followersGap,
+        followersSampled: state.followersSampled
       });
       const ghosts = classified.filter((u) => u.tier === "ghost" && !state.whitelist.has(u.id)).length;
       emit("toast", t("scanCompletedToast", { ghosts: formatCount(ghosts) }));
@@ -2035,15 +2432,30 @@
     }
 
     let cp = null;
-    if (options.resume && state.checkpoint && state.checkpoint.viewerId === String(viewerId)) {
+    const own = isOwnTarget();
+    const targetId = activeTargetId();
+    if (
+      options.resume &&
+      state.checkpoint &&
+      state.checkpoint.viewerId === String(viewerId) &&
+      String(state.checkpoint.targetId || state.checkpoint.viewerId) === String(targetId)
+    ) {
       cp = state.checkpoint;
     } else {
+      if (!own && state.targetProfile?.is_private === true && state.targetProfile?.followed_by_viewer !== true) {
+        state.error = t("targetPrivateBlocked", { username: state.targetProfile.username });
+        emit("render");
+        return;
+      }
       const selectedPosts = state.posts.filter((p) => state.selectedPostIds.has(p.pk));
       if (!selectedPosts.length) {
         emit("toast", t("selectAtLeastOnePost"));
         return;
       }
-      cp = createCheckpoint(viewerId, selectedPosts, state.includeComments, state.hybridFollowers);
+      const targetInfo = own
+        ? { id: viewerId, username: await resolveViewerUsername(viewerId), isOwnAccount: true }
+        : { ...state.targetProfile, isOwnAccount: false };
+      cp = createCheckpoint(viewerId, targetInfo, selectedPosts, state.includeComments, own ? state.hybridFollowers : null);
     }
 
     cp.stopReason = "";
@@ -2080,11 +2492,11 @@
       }
 
       if (!cp.followersDone) {
-        await collectFollowers(cp, viewerId);
+        await collectFollowers(cp);
         if (state.scanCancelled) return stopScan(cp);
       }
 
-      clearCheckpoint();
+      clearCheckpoint(cp);
       showResultsFromCheckpoint(cp, true);
     } catch (error) {
       if (state.scanCancelled) return stopScan(cp);
@@ -2135,11 +2547,14 @@
     if (!saved) return;
     state.users = saved.users;
     state.analyzedPostCount = saved.analyzedPostCount || 3;
+    state.analyzedTargetUsername = String(saved.targetUsername || activeTargetUsername() || "");
+    state.analyzedIsOwn = saved.isOwnAccount !== false;
     state.includeComments = Boolean(saved.includeComments);
     state.hybridMode = Boolean(saved.hybridMode);
     state.truncatedPosts = saved.truncatedPosts || [];
     state.followersGap = Boolean(saved.followersGap);
-    state.unverified = Boolean(saved.unverified);
+    state.followersSampled = Boolean(saved.followersSampled);
+    state.unverified = !state.analyzedIsOwn || Boolean(saved.unverified);
     state.partial = false;
     state.selected.clear();
     state.activeTab = "ghost";
@@ -2295,7 +2710,7 @@
   }
 
   async function startRemoveFollowers() {
-    if (state.unverified || state.mode === "scanning" || state.mode === "removing") return;
+    if (!state.analyzedIsOwn || !isOwnTarget() || state.unverified || state.mode === "scanning" || state.mode === "removing") return;
     const targets = state.users.filter((u) => state.selected.has(u.id) && !state.whitelist.has(u.id));
     if (!targets.length) return;
 
@@ -2555,9 +2970,10 @@
     }
   }
 
-  // Hydrate 24h following cache & learned status on init
+  // Hydrate 24h following cache, learned status & active page profile on init
   hydrateFollowingCache();
   setTimeout(refreshLearnedStatus, 400);
+  setTimeout(detectCurrentPageProfile, 500);
 
   // --- Stats, Filtering, Sorting & Export ---
   function isProtectedByFollowing(u) {
@@ -2737,7 +3153,10 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `ig-ghost-${state.activeTab}-${stamp}.${ext}`;
+    const targetSlug = state.analyzedTargetUsername
+      ? state.analyzedTargetUsername.replace(/[^a-z0-9._-]/gi, "") + "-"
+      : "";
+    a.download = `ig-ghost-${targetSlug}${state.activeTab}-${stamp}.${ext}`;
     document.body.appendChild(a);
     a.click();
     a.remove();
@@ -2767,6 +3186,11 @@
       state.learnedStatus = { likers: false, comments: false };
       emit("render");
     },
+    isOwnTarget,
+    activeTargetUsername,
+    switchTargetMode,
+    selectExternalTarget,
+    detectCurrentPageProfile,
     refreshLearnedStatus,
     toggleProtectFollowing,
     isUserFollowedByMe,

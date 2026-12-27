@@ -6,8 +6,10 @@
 
 ---
 
-## ✨ Özellikler
+## ✨ Özellikler (v2.0)
 
+- **Kendi Hesabın + Açık Erişimli Başka Hesaplar (v2.0):** Üstteki **Kendi Hesabım / Başka Hesap** geçişiyle açık erişimli herhangi bir profilin (veya takip ettiğin hesapların) hayalet takipçi analizini salt-okunur modda yapabilirsin. Bir açık profil sayfasındayken eklenti profili otomatik algılayıp **"Bu Profili Analiz Et"** kısayolu sunar.
+- **Örneklem Analizi Koruması:** Büyük veya onaylı başka hesaplarda Instagram takipçi listesini ilk ~50–100 kişiyle sınırlandırırsa eklenti bunu sarı **"Örneklem Analizi"** bilgi bandıyla şeffaf biçimde sunar.
 - **Görsel Önizlemeli Gönderi Seçici:** Profilindeki son gönderileri kapak görseli, gerçek beğeni/yorum sayısı, tarih ve `Sabitli` / `Reel` / `Albüm` etiketleriyle listeler. Tek tıkla **Son 2**, **Son 3**, **Son 5**, **Tümü** seçebilir veya gönderi linki yapıştırabilirsin.
 - **Beğeni + Yorum Etkileşim Sınıflandırması:**
   - **Hayalet (`0 / N`):** Seçilen gönderilerin hiçbirine etkileşim vermeyen takipçiler.

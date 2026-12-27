@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "IG Ghost — Hayalet Takipçi Analiz",
-  "version": "1.0.0",
-  "description": "Instagram'daki son gönderilerinize beğeni veya yorum bırakmayan hayalet takipçileri güvenli hız limitleriyle analiz edin, sınıflandırın ve yönetin.",
+  "version": "2.0.0",
+  "description": "Kendi hesabın ve açık erişimli Instagram profillerindeki hayalet takipçileri güvenli hız limitleriyle analiz et, sınıflandır ve yönet.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
