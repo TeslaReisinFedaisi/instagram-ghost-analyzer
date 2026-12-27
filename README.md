@@ -110,6 +110,12 @@ instagram-ghost-analyzer/
 
 ---
 
+## 🤖 Yapay Zeka Kullanım Beyanı
+
+Bu projenin mimari planlaması, kodlaması, hata ayıklama süreci ve dokümantasyonu **yapay zeka destekli** olarak (Google Antigravity / Gemini) geliştirilmiştir. Proje yönlendirmesi, özellik kararları, gerçek ortam testleri ve yayınlama süreçleri proje sahibi (**bivol**) tarafından yönetilmiş ve doğrulanmıştır.
+
+---
+
 ## ⚠️ Yasal Uyarı
 
 Bu araç yalnızca kişisel hesap analizi ve yönetimi için geliştirilmiş bağımsız bir tarayıcı eklentisidir; Instagram veya Meta ile herhangi bir resmi bağlantısı yoktur. Kullanım sorumluluğu tamamen kullanıcıya aittir.
